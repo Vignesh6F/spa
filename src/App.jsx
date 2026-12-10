@@ -52,6 +52,13 @@ const PRODUCTS = [
   }
 ]
 
+const HERO_ITEM_LIMIT = 6
+const WHATSAPP_PHONE = '919876543210'
+
+function getWhatsAppUrl(message) {
+  return `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(message)}`
+}
+
 export default function App() {
   const stageRef = useRef(null)
   const itemsLayerRef = useRef(null)
@@ -126,7 +133,8 @@ export default function App() {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const portraitMQ = window.matchMedia('(max-width:820px), (orientation:portrait)')
 
-    let W = 0, H = 0, S = 1, SI = 1, BASE = 0, PERIOD = 1530
+    let W = 0, H = 0, S = 1, SI = 1, BASE = 0
+    const LOOP_PERIOD = 1760
     let scrollX = 0, targetScroll = 0, vel = 0
     let dragging = false, dragMoved = 0, dragLastX = 0, dragLastT = 0, dragLastMoveT = 0, pointerId = null
     let mode = 'row' // row | opening | open | closing
@@ -152,19 +160,18 @@ export default function App() {
       S = Math.min(W / 1440, H / 900)
       SI = portrait ? Math.min((H / 900) * 0.74, W / 520) : S
       BASE = portrait ? (H - Math.max(56, H * 0.085)) : (H - 93 * S)
-      PERIOD = 1760 * SI
       items.forEach(it => {
-        it.h = it.p.h * SI
+        it.h = 420 * SI
         it.w = it.h * 0.72
       })
     }
 
-    // Build items & copies
-    const items = PRODUCTS.map((p) => ({ p, w: 0, h: 0 }))
+    // Keep the carousel finite; edge copies only fill the empty viewport at either end.
+    const items = PRODUCTS.slice(0, HERO_ITEM_LIMIT).map((p) => ({ p, w: 0, h: 0 }))
     const copies = []
     itemsLayer.innerHTML = ''
     items.forEach((it) => {
-      for (let k = 0; k < 3; k++) {
+      for (const cycle of [-1, 0, 1]) {
         const el = document.createElement('div')
         el.className = 'item'
         el.innerHTML = `
@@ -174,11 +181,19 @@ export default function App() {
               <img alt="${it.p.alt}" draggable="false" style="object-position:${it.p.pos || '50% 50%'}" />
               <span class="label">${it.p.name}</span>
             </div>
-          </div>`
+          </div>
+        </div>`
         itemsLayer.appendChild(el)
-        copies.push({ it, k, el, card3d: el.querySelector('.card3d') })
+        copies.push({ it, cycle, el, card3d: el.querySelector('.card3d') })
       }
     })
+
+    function clampScroll(value) {
+      const firstCenter = (items[0].p.offset + 138) * SI
+      const lastItem = items[items.length - 1]
+      const lastCenter = (lastItem.p.offset + 138) * SI
+      return clamp(value, W / 2 - lastCenter, W / 2 - firstCenter)
+    }
 
     function getRoomRect() {
       const portrait = isPortrait()
@@ -193,9 +208,11 @@ export default function App() {
       copies.forEach(c => {
         const it = c.it
         const baseCenter = (it.p.offset + 138) * SI
-        let x = baseCenter + scrollX
-        x = ((x % PERIOD) + PERIOD) % PERIOD
-        x = x - PERIOD + c.k * PERIOD
+        const x = baseCenter + scrollX + c.cycle * LOOP_PERIOD * SI
+        const distanceFromCenter = Math.abs(x - W / 2)
+        const proximity = 1 - clamp(distanceFromCenter / (340 * SI * 1.5), 0, 1)
+        const scale = (0.82 + proximity * 0.32) * 1.2
+        const focusOpacity = mode === 'row' ? 0.42 + proximity * 0.58 : 1
         const isActiveCopy = (activeCopy && c === activeCopy && mode !== 'row')
         if (!isActiveCopy) {
           c.el.style.width = it.w + 'px'
@@ -208,11 +225,11 @@ export default function App() {
           if (activeIndex >= 0 && c.it === items[activeIndex]) op = isActiveCopy ? 1 : 0
           else op = 1 - uiFade()
         }
-        c.el.style.opacity = String(op)
+        c.el.style.opacity = String(op * focusOpacity)
         c.el.style.pointerEvents = (mode === 'row') ? 'auto' : 'none'
-      c.el.style.zIndex = (activeIndex >= 0 && c.it === items[activeIndex] && isActiveCopy) ? 6 : 3
+      c.el.style.zIndex = isActiveCopy ? 6 : 3 + Math.round(proximity * 3)
       if (!isActiveCopy) {
-        c.el.style.transform = 'none'
+        c.el.style.transform = `scale(${scale})`
         c.card3d.style.transform = 'none'
       }
       const img = c.el.querySelector('img')
@@ -297,16 +314,10 @@ export default function App() {
       const it = items[activeIndex]
       // compute return slot
       const baseCenter = (it.p.offset + 138) * SI
-      let x = baseCenter + scrollX
-      x = ((x % PERIOD) + PERIOD) % PERIOD
-      const curCx = activeCopy ? (activeCopy.el.getBoundingClientRect().left + activeCopy.el.getBoundingClientRect().width / 2) : W / 2
-      let bestX = x - PERIOD, bestD = Infinity
-      for (let k = 0; k < 3; k++) {
-        const cx = (x - PERIOD + k * PERIOD)
-        const d = Math.abs(cx - curCx)
-        if (d < bestD) { bestD = d; bestX = cx }
-      }
-      flyFrom = { cx: bestX, bottom: H - BASE, w: it.w, h: it.h }
+      const cx = activeCopy
+        ? activeCopy.el.getBoundingClientRect().left + activeCopy.el.getBoundingClientRect().width / 2
+        : baseCenter + scrollX
+      flyFrom = { cx, bottom: H - BASE, w: it.w, h: it.h }
       mode = 'closing'
       tl.t0 = performance.now()
       tl.from = current
@@ -446,9 +457,10 @@ export default function App() {
       const now = performance.now()
       const dtm = Math.max(1, now - dragLastT)
       dragMoved += Math.abs(dx)
-      scrollX += dx
+      scrollX = clampScroll(scrollX + dx)
       targetScroll = scrollX
-      vel = vel * 0.6 + (dx / dtm * 1000) * 0.4
+      const nextVelocity = vel * 0.6 + (dx / dtm * 1000) * 0.4
+      vel = clampScroll(scrollX + nextVelocity * 0.05) === scrollX ? 0 : nextVelocity
       dragLastX = e.clientX
       dragLastT = now
       dragLastMoveT = now
@@ -470,21 +482,30 @@ export default function App() {
     function onPointerLeave() { mouse.tx = 0; mouse.ty = 0 }
     function onWheel(e) {
       if (mode !== 'row') return
-      e.preventDefault()
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
       let d = delta
       if (e.deltaMode === 1) d *= 32
-      targetScroll -= d
+      const nextScroll = clampScroll(targetScroll - d)
+      if (nextScroll === targetScroll) {
+        vel = 0
+        if (Math.abs(scrollX - targetScroll) > 0.5) {
+          e.preventDefault()
+          return
+        }
+        return
+      }
+      e.preventDefault()
+      targetScroll = nextScroll
       vel = 0
     }
     function onKey(e) {
       if (e.key === 'Escape') { if (mode === 'open' || mode === 'opening') { e.preventDefault(); closeProduct() } }
       if (mode === 'row') {
-        if (e.key === 'ArrowLeft') { e.preventDefault(); targetScroll += 380 * SI }
-        if (e.key === 'ArrowRight') { e.preventDefault(); targetScroll -= 380 * SI }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); targetScroll = clampScroll(targetScroll + 380 * SI); vel = 0 }
+        if (e.key === 'ArrowRight') { e.preventDefault(); targetScroll = clampScroll(targetScroll - 380 * SI); vel = 0 }
         if (e.key === 'Enter') {
           let best = null, bestD = Infinity
-          copies.forEach(c => { if (c.k !== 1) return; const r = c.el.getBoundingClientRect(); const d = Math.abs((r.left + r.width / 2) - W / 2); if (d < bestD) { bestD = d; best = c } })
+          copies.forEach(c => { const r = c.el.getBoundingClientRect(); const d = Math.abs((r.left + r.width / 2) - W / 2); if (d < bestD) { bestD = d; best = c } })
           if (best) { e.preventDefault(); openProduct(items.indexOf(best.it), best) }
         }
       }
@@ -525,7 +546,8 @@ export default function App() {
     function onScrollEvent(e){
       if (mode !== 'row') return
       const dir = Number(e.detail) || 0
-      targetScroll += dir * 340 * SI
+      targetScroll = clampScroll(targetScroll + dir * 340 * SI)
+      vel = 0
     }
     window.addEventListener('sebel:scroll', onScrollEvent)
 
@@ -536,7 +558,7 @@ export default function App() {
       const it = items[idx]
       // center this item's base position
       const baseCenter = (it.p.offset + 138) * SI
-      targetScroll = (W / 2) - baseCenter
+      targetScroll = clampScroll((W / 2) - baseCenter)
       vel = 0
     }
     function onJump(e){ jumpToKey(e.detail) }
@@ -568,15 +590,20 @@ export default function App() {
 
       if (mode === 'row') {
         if (!dragging) {
+          targetScroll = clampScroll(targetScroll)
           if (Math.abs(targetScroll - scrollX) > 0.5) scrollX += (targetScroll - scrollX) * (1 - Math.exp(-dt / 0.16))
           else scrollX = targetScroll
+          scrollX = clampScroll(scrollX)
           if (Math.abs(vel) > 1) {
-            scrollX += vel * dt
+            const nextScroll = scrollX + vel * dt
+            scrollX = clampScroll(nextScroll)
+            if (scrollX !== nextScroll) vel = 0
+            else vel *= Math.exp(-dt / 0.38)
             targetScroll = scrollX
-            vel *= Math.exp(-dt / 0.38)
             if (Math.abs(vel) < 1) vel = 0
           }
         } else {
+          scrollX = clampScroll(scrollX)
           targetScroll = scrollX
         }
       }
@@ -623,6 +650,15 @@ export default function App() {
   }, [])
   const activeProduct = active !== null ? PRODUCTS[active] : null
   const displayPrice = activeProduct ? (glaze === 1 ? activeProduct.price90 : activeProduct.price) : ''
+  const whatsappContactUrl = getWhatsAppUrl('Hello Sebel Spa, I would like to know more about your treatments.')
+  const whatsappBookingUrl = getWhatsAppUrl([
+    'Hello Sebel Spa, I would like to request an appointment.',
+    `Name: ${form.name}`,
+    `Phone: ${form.phone}`,
+    `Service: ${form.service}`,
+    `Preferred date: ${form.date || 'Flexible'}`,
+    form.note ? `Note: ${form.note}` : '',
+  ].filter(Boolean).join('\n'))
 
   const handleGlaze = (g) => {
     setGlaze(g)
@@ -642,6 +678,7 @@ export default function App() {
   }
 
   return (
+    <div className="spaPage">
     <div id="stage" ref={stageRef} aria-label="Sebel Spa gallery">
       <div className="heroBg" aria-hidden="true">
         <img src="https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1800&q=80" alt="" />
@@ -770,8 +807,97 @@ export default function App() {
           }}>{p.name}, {p.price}</button>
         ))}
       </div>
+    </div>
 
-      {panel && (
+    <main className="spaSections">
+      <section className="introSection" id="about">
+        <div className="sectionEyebrow">A quieter kind of wellness</div>
+        <div className="introGrid">
+          <h2>Come back<br />to yourself.</h2>
+          <div className="introCopy">
+            <p>Sebel is a private neighborhood spa shaped around slow treatments, natural materials, and unhurried time.</p>
+            <p>Every ritual begins with a conversation and ends when your body feels settled again.</p>
+            <button type="button" className="textLink" onClick={() => setPanel('about')}>Discover our approach <span aria-hidden="true">→</span></button>
+          </div>
+        </div>
+      </section>
+
+      <section className="ritualSection" id="rituals">
+        <div className="sectionHeading">
+          <div>
+            <div className="sectionEyebrow">Signature experiences</div>
+            <h2>Rituals for every pace.</h2>
+          </div>
+          <button type="button" className="outlineButton" onClick={() => setPanel('book')}>View appointments</button>
+        </div>
+        <div className="ritualGrid">
+          {[
+            { name:'Stone & Stillness', type:'Massage', detail:'Warm oil · 60 or 90 min', image:PRODUCTS[0].img },
+            { name:'Mineral Reset', type:'Bathhouse', detail:'Thermal soak · 60 min', image:PRODUCTS[1].img },
+            { name:'Botanical Glow', type:'Facial', detail:'Skin ritual · 60 or 90 min', image:PRODUCTS[2].img },
+          ].map((ritual) => (
+            <article className="ritualCard" key={ritual.name}>
+              <div className="ritualImage">
+                <img src={ritual.image} alt="" />
+                <span>{ritual.type}</span>
+              </div>
+              <div className="ritualInfo">
+                <h3>{ritual.name}</h3>
+                <p>{ritual.detail}</p>
+                <button type="button" onClick={() => setPanel('book')} aria-label={`Book ${ritual.name}`}>Reserve <span aria-hidden="true">↗</span></button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="quoteSection">
+        <img src="https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=1800&q=80" alt="Warm and peaceful spa interior" />
+        <div className="quoteOverlay">
+          <span className="quoteMark">“</span>
+          <blockquote>Rest is not a reward.<br />It is where we begin again.</blockquote>
+        </div>
+      </section>
+
+      <section className="membershipSection" id="membership">
+        <div className="membershipContent">
+          <div className="sectionEyebrow">Sebel Circle</div>
+          <h2>Make ritual a part<br />of your rhythm.</h2>
+          <p>Priority reservations, seasonal treatments, and quiet moments reserved for members throughout the year.</p>
+        </div>
+        <button type="button" className="membershipButton" onClick={() => setPanel('membership')}>Explore membership <span aria-hidden="true">→</span></button>
+      </section>
+    </main>
+
+    <footer className="siteFooter" id="visit">
+      <div className="footerBrand">
+        <span className="sq">Sebel.</span>
+        <p>A calm place for restorative treatments and considered wellness.</p>
+      </div>
+      <div className="footerColumn">
+        <span>Visit</span>
+        <p>12 Garden Lane<br />Colombo</p>
+      </div>
+      <div className="footerColumn">
+        <span>Hours</span>
+        <p>Mon – Sat<br />9:00 AM – 8:00 PM</p>
+      </div>
+      <div className="footerColumn">
+        <span>Contact</span>
+        <p>+94 11 234 5678<br />hello@sebelspa.com</p>
+      </div>
+      <button type="button" className="footerBook" onClick={() => setPanel('book')}>Book a visit</button>
+      <div className="footerBottom"><p>© 2026 Sebel Spa</p><button type="button" onClick={() => window.scrollTo({ top:0, behavior:'smooth' })}>Back to top ↑</button></div>
+    </footer>
+
+    <a className="whatsappFloat" href={whatsappContactUrl} target="_blank" rel="noopener noreferrer" aria-label="Chat with Sebel Spa on WhatsApp">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M20.5 11.6a8.5 8.5 0 0 1-12.6 7.5L3 20l.9-4.7a8.5 8.5 0 1 1 16.6-3.7Z" />
+        <path d="m8.4 8.2 1.2-.4c.4-.1.8.1 1 .5l1 2.1c.2.4.1.8-.2 1.1l-.8.7c.5 1 1.3 1.8 2.3 2.3l.7-.8c.3-.3.7-.4 1.1-.2l2.1 1c.4.2.6.6.5 1l-.4 1.2c-.2.5-.7.8-1.2.8-4.3-.4-8.2-4.3-8.6-8.6 0-.5.3-1 .8-1.2Z" />
+      </svg>
+    </a>
+
+    {panel && (
         <div className="panelOverlay" role="dialog" aria-modal="true" aria-label={panel === 'about' ? 'About Sebel Spa' : panel === 'book' ? 'Book an appointment' : panel === 'membership' ? 'Membership' : 'Account'}>
           <div className="panelBackdrop" onClick={() => { setPanel(null); setSent(false) }} />
           <div className="panelSheet">
@@ -822,11 +948,12 @@ export default function App() {
                 <p className="panelLead">Tell us what you need and we’ll confirm your appointment.</p>
                 {sent ? (
                   <div className="formThanks">
-                    <p className="thanksTitle">Request received</p>
-                    <p className="panelText">Thank you, {form.name || 'friend'}. We’ll contact you shortly to confirm your booking.</p>
+                    <p className="thanksTitle">Continue in WhatsApp</p>
+                    <p className="panelText">Your appointment details are ready. Open WhatsApp and send the message to request your booking.</p>
+                    <a className="whatsappContinue" href={whatsappBookingUrl} target="_blank" rel="noopener noreferrer">Open WhatsApp <span aria-hidden="true">↗</span></a>
                   </div>
                 ) : (
-                  <form className="bookForm" onSubmit={(e) => { e.preventDefault(); setSent(true) }}>
+                  <form className="bookForm" onSubmit={(e) => { e.preventDefault(); window.open(whatsappBookingUrl, '_blank', 'noopener,noreferrer'); setSent(true) }}>
                     <label><span>Name</span><input required value={form.name} onChange={(e)=>setForm({...form,name:e.target.value})} placeholder="Your name" /></label>
                     <label><span>Phone</span><input required value={form.phone} onChange={(e)=>setForm({...form,phone:e.target.value})} placeholder="+94 ..." /></label>
                     <label><span>Service</span>
